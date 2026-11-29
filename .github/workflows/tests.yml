@@ -14,10 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.9", "3.13"]
-        exclude:
-          # Apple-silicon runners have no 3.9 build; 3.9 is covered on Linux and Windows.
-          - os: macos-latest
+        python: ["3.10", "3.13"]
+        include:
+          # 3.9 is past end of life and gone from the Linux and macOS runner images;
+          # Windows still has it, which keeps the oldest supported version covered.
+          - os: windows-latest
             python: "3.9"
     runs-on: ${{ matrix.os }}
     steps:
