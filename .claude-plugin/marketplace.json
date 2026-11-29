@@ -1,0 +1,14 @@
+{
+  "name": "jira-flow",
+  "owner": {
+    "name": "aryanfard",
+    "url": "https://github.com/aryanfard"
+  },
+  "plugins": [
+    {
+      "name": "jira-flow",
+      "source": "./",
+      "description": "Jira issues that follow your git branches, with one-line approval in chat."
+    }
+  ]
+}

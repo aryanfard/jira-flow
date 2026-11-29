@@ -1,0 +1,31 @@
+# Changelog
+
+All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org/).
+
+## 0.2.0
+
+### Added
+
+- **Several repos on one board.** `repoSurfaces` tells each repo which surfaces it holds, and `init --from <repo> --surfaces <name>` connects another repo with the same board settings. The commit trailer from `create` carries only this repo's issues. `trailersForOtherRepos` gives the others.
+- **Existing issues:** `show` (description, attachments, links, comments, `--save-attachments`), `update` (only the given fields; same-named attachments are replaced), `attach` and `comment`.
+- **Work pushed before its issue existed:** `create --commits <sha|range>` starts the issue in the column those commits reached, and `track KEY --commits …` does the same for an existing issue. Links are kept in `.git/jira-flow-links.json` and read by the hook and `sync`.
+- `release-notes [range]`: issues and unkeyed commits between two branches (default: what would reach production).
+- `wait`: returns when the background move of the last push has finished and prints the result.
+- Optional `commentOnMove`: each automatic move adds a comment naming the branch and the commits.
+- Unit tests (standard library only) and CI on Windows, macOS and Linux.
+
+### Changed
+
+- `create` prints `issues` in both dry-run and real runs (real runs used `created`).
+- `create` rejects a surface that is not in the config instead of ignoring it.
+- Plain-text rendering of descriptions and comments keeps list bullets, mentions and links.
+
+### Fixed
+
+- Reads are retried after gateway errors and the HTML 403 pages a CDN returns. Writes are retried only when Jira cannot have received them, so a retry never creates a second issue.
+- HTML error pages are logged by their title instead of in full.
+- A failed background move is logged with the repo name and is caught up at the next session start.
+
+## 0.1.0
+
+First release: setup from a board URL, a one-line Jira proposal in every plan, issue creation with sprint, assignee, column, attachments and links, forward-only moves from a git `pre-push` hook, and a SessionStart catch-up sync.

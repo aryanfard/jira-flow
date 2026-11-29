@@ -1,0 +1,20 @@
+{
+  "name": "jira-flow",
+  "version": "0.2.0",
+  "description": "Keep Jira Cloud issues in step with your git branches: Claude proposes the issue in its plan, creates it when the work is done, and the issue moves forward on its own as commits reach develop, staging and production.",
+  "author": {
+    "name": "aryanfard",
+    "url": "https://github.com/aryanfard"
+  },
+  "homepage": "https://github.com/aryanfard/jira-flow",
+  "repository": "https://github.com/aryanfard/jira-flow",
+  "license": "MIT",
+  "keywords": [
+    "jira",
+    "atlassian",
+    "git-flow",
+    "workflow",
+    "automation",
+    "issues"
+  ]
+}
