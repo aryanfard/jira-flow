@@ -29,7 +29,7 @@ import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 HOME = Path(os.environ.get("JIRA_FLOW_HOME") or Path.home() / ".claude" / "jira")
 CONFIG_REL = Path(".claude") / "jira-flow.json"
 LOG_FILE = HOME / "jira-flow.log"
@@ -1574,7 +1574,43 @@ def cmd_settle(args) -> None:
         job_file.unlink(missing_ok=True)
 
 
-# ---------------------------------------------------------------- Claude Code SessionStart hook
+# ---------------------------------------------------------------- Claude Code hooks
+
+_PUSH = re.compile(r"\bgit\b[^\n;&|]*\bpush\b")
+_DIRS = re.compile(r"(?:\bcd\s+|\bSet-Location\s+|\bgit\s+-C\s+)(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", re.I)
+
+
+def _shell_path(text: str, base: Path) -> Path:
+    text = os.path.expanduser(text.strip("\"'"))
+    m = re.match(r"^/([a-zA-Z])(/.*)?$", text)
+    if os.name == "nt" and m:  # Git Bash style /e/dir -> E:/dir
+        text = f"{m.group(1)}:{m.group(2) or '/'}"
+    path = Path(text)
+    return path if path.is_absolute() else base / path
+
+
+def cmd_ensure_hook(args) -> None:
+    """PreToolUse hook: before Claude runs `git push`, put the pre-push hook back if something removed it.
+    Tools that own the hooks directory (husky, lefthook, ...) rewrite it on every install. Never blocks."""
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+        command = (payload.get("tool_input") or {}).get("command") or ""
+        if not _PUSH.search(command):
+            return
+        base = Path(payload.get("cwd") or os.getcwd())
+        seen = set()
+        for place in [base, *(_shell_path(m.group(1), base) for m in _DIRS.finditer(command))]:
+            root = repo_root(place) if place.is_dir() else None
+            if not root or root in seen or not load_config(root, required=False):
+                continue
+            seen.add(root)
+            hook = hooks_dir(root) / "pre-push"
+            if not hook.exists() or HOOK_MARKER not in hook.read_text(encoding="utf-8", errors="replace"):
+                install_hook(root)
+                log(f"hook restored in {root.name} before a push (something had replaced it)")
+    except Exception as err:  # noqa: BLE001 - a hook must never stop the command
+        log(f"ensure-hook error: {err}")
+
 
 def cmd_session_start(args) -> None:
     """Prints context for Claude when the session's repo has a jira-flow config. Silent otherwise."""
@@ -1705,6 +1741,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("install-hook", help="install the git pre-push hook").set_defaults(fn=cmd_install_hook)
     sub.add_parser("uninstall-hook", help="remove the git pre-push hook").set_defaults(fn=cmd_uninstall_hook)
     sub.add_parser("session-start", help="Claude Code SessionStart hook entry").set_defaults(fn=cmd_session_start)
+    sub.add_parser("ensure-hook", help="Claude Code PreToolUse hook: restore the git hook before a push"
+                   ).set_defaults(fn=cmd_ensure_hook)
 
     p = sub.add_parser("pre-push", help=argparse.SUPPRESS)
     p.add_argument("remote")

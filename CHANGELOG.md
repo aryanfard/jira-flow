@@ -2,6 +2,13 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.1
+
+### Fixed
+
+- **The git hook survives hook managers.** Tools such as husky rewrite the hooks directory on every package install, which removed jira-flow's `pre-push` hook. A new Claude Code PreToolUse hook (`ensure-hook`) puts it back just before Claude runs `git push`, including `cd <repo> && git push` and `git -C <repo> push`. Commands that are not pushes never start Python.
+- The SessionStart hook now hands its input to the `python` fallback when `python3` is missing or is the Windows Store placeholder, so it sees the session's real folder.
+
 ## 0.3.0
 
 ### Added

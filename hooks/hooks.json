@@ -6,8 +6,20 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/jira-flow/scripts/jira_flow.py\" session-start 2>/dev/null || python \"${CLAUDE_PLUGIN_ROOT}/skills/jira-flow/scripts/jira_flow.py\" session-start",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/skills/jira-flow/scripts/jira_flow.py\"; input=$(cat); printf '%s' \"$input\" | python3 \"$f\" session-start 2>/dev/null || printf '%s' \"$input\" | python \"$f\" session-start",
             "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *push*) f=\"${CLAUDE_PLUGIN_ROOT}/skills/jira-flow/scripts/jira_flow.py\"; printf '%s' \"$input\" | python3 \"$f\" ensure-hook 2>/dev/null || printf '%s' \"$input\" | python \"$f\" ensure-hook 2>/dev/null;; esac; exit 0",
+            "timeout": 20
           }
         ]
       }

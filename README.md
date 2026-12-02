@@ -78,7 +78,8 @@ Needs Python 3.9+ (standard library only) and git. Works on Windows, macOS and L
 - **`skills/jira-flow/SKILL.md`**: when to propose, how to write issues, what needs approval.
 - **`scripts/jira_flow.py`**: a single-file CLI over the Jira REST and Agile APIs.
 - **git `pre-push` hook** (installed by setup): reads the keys in the commits being pushed. Once the push is confirmed, it moves those issues to the branch's column in the background. It never blocks or fails a push, and it catches pushes from any terminal or IDE, not just Claude.
-- **SessionStart hook**: catches up merges made elsewhere (e.g. someone else released `staging` → `main`) and lists your open issues for Claude.
+- **SessionStart hook**: catches up merges made elsewhere (e.g. someone else released `staging` → `main`) and lists your open issues for Claude. It also reinstalls the git hook if something removed it.
+- **PreToolUse hook**: just before Claude runs `git push`, it checks that the git hook is still there and puts it back if not. Hook managers such as husky rewrite the hooks directory on every `npm`/`pnpm install`. Other commands only pay for a shell start.
 
 `JIRA_FLOW_DRY_RUN=1` makes every automatic move report instead of act. `jira_flow.py log` shows what was done.
 
@@ -114,6 +115,7 @@ In each connected repo, run `python <plugin>/skills/jira-flow/scripts/jira_flow.
 
 - Jira Cloud with API tokens. Data Center / Server is untested.
 - A push that never touches a machine with the hook (e.g. merging a PR in the GitHub UI) is only picked up at the next session start. For a fully server-side setup, run `jira_flow.py sync` from CI with a service-account token.
+- In a repo whose hooks belong to a hook manager (husky, lefthook, …), a reinstall of that manager removes the git hook. Claude's own pushes put it back first. A push from another terminal or IDE before Claude's next session start is picked up at that session start.
 - Workflows that forbid a direct transition are walked one column at a time. A transition that needs extra screen fields will fail with a clear message.
 
 ## Contributing

@@ -525,6 +525,35 @@ class GitCommands(GitRepo):
             run_cmd(jf.cmd_comment, key="ACME-1", text="try password: Winter2026!", file=None)
         self.assertEqual(jira.comments, [])
 
+    def run_ensure_hook(self, command, cwd):
+        payload = json.dumps({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}})
+        with mock.patch.object(sys, "stdin", io.StringIO(payload)):
+            run_cmd(jf.cmd_ensure_hook)
+
+    def hook_text(self):
+        hook = jf.hooks_dir(self.repo) / "pre-push"
+        return hook.read_text(encoding="utf-8") if hook.exists() else ""
+
+    def test_ensure_hook_puts_back_a_hook_another_tool_replaced(self):
+        self.write_cfg()
+        hdir = jf.hooks_dir(self.repo)
+        hdir.mkdir(parents=True, exist_ok=True)
+        (hdir / "pre-push").write_text("#!/bin/sh\n# written by another hook manager\n", encoding="utf-8")
+        self.run_ensure_hook("git status", self.repo)
+        self.assertNotIn(jf.HOOK_MARKER, self.hook_text())  # not a push: untouched
+        self.run_ensure_hook(f'cd "{self.repo}" && git push origin develop', self.tmp)
+        self.assertIn(jf.HOOK_MARKER, self.hook_text())
+        self.assertIn("another hook manager", (hdir / "pre-push.local").read_text(encoding="utf-8"))
+
+    def test_ensure_hook_ignores_repos_without_a_config(self):
+        self.run_ensure_hook("git push", self.repo)
+        self.assertNotIn(jf.HOOK_MARKER, self.hook_text())
+
+    def test_ensure_hook_reads_git_dash_c(self):
+        self.write_cfg()
+        self.run_ensure_hook(f"git -C {self.repo.as_posix()} push", self.tmp)
+        self.assertIn(jf.HOOK_MARKER, self.hook_text())
+
     def test_create_rejects_an_unknown_surface(self):
         self.write_cfg()
         spec = self.tmp / "spec.json"
