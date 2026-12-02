@@ -29,7 +29,7 @@ From there it runs on its own:
 | push to `main` | → *Done* (a hotfix pushed straight to `main` jumps there from *In Progress*) |
 | you open Claude | anything that reached a branch while you were away is caught up, and your open issues are in context |
 
-The branch → column map is **discovered from your own board and repo**, and works with any workflow. Issues only ever move forward, so back-merges never pull finished work back.
+The branch → column map is **discovered from your own board and repo**, and works with any workflow. Issues only ever move forward, so back-merges never pull finished work back. If someone sends an issue back (QA reopens it), the commits it already had cannot close it again. Only a new commit moves it on.
 
 Also in chat, each one after your approval:
 

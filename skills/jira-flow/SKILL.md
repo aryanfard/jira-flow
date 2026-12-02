@@ -148,6 +148,7 @@ Set `JIRA_FLOW_DRY_RUN=1` to make the hook and `sync` report moves without makin
 
 - Nothing is created, updated, commented on, reassigned or moved backward without the user's approval in chat. The only exception: forward moves that follow from git facts (pushes, session-start sync, `track`) are automatic, and so is the comment on such a move when the config turns on `commentOnMove`.
 - Issues only ever move forward. Back-merges (production → staging → develop) never pull a finished issue back.
+- A reopened issue stays where the person put it. Commits made before the reopen do not move it again, only new ones do. When `sync` reports `left at … (reopened …)`, tell the user the issue is waiting for a new fix. Never push it forward with `move` unless they ask.
 - `syncScope: "mine"` (default) touches only the user's own issues; `"all"` also moves teammates' issues whose commits went through.
 - Never ask for, print or store tokens anywhere except the user's own credentials file.
 - If Jira is unreachable, carry on with the coding task and say what was not recorded. `sync` catches up later.

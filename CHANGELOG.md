@@ -2,6 +2,12 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.2.1
+
+### Fixed
+
+- **A reopened issue is no longer closed again by its old commits.** When someone moves an issue back to an earlier column (QA reopens it), the hook and `sync` only count commits made after that move. Branches that held the issue's commits before the reopen are ignored, so a later sync or back-merge cannot send it straight back to Done. A new commit with the key moves it forward as usual. Such issues show up as `left at <status> (reopened …)` in `sync` and in the log.
+
 ## 0.2.0
 
 ### Added

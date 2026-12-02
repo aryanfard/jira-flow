@@ -6,6 +6,7 @@ throwaway repositories under a temp directory.
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import io
 import json
 import os
@@ -59,10 +60,19 @@ class FakeJira:
         self.me = {"accountId": me, "displayName": "Me"}
         self.allowed = allowed  # status -> statuses reachable in one transition (None = any)
         self.comments, self.calls, self.next_id = [], [], 100
+        self.changelog = {}  # key -> [{"created": ISO, "items": [{"field": "status", ...}]}], oldest first
+
+    def reopen(self, key, from_status, to_status, when: float):
+        stamp = dt.datetime.fromtimestamp(when, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+        self.changelog.setdefault(key, []).append(
+            {"created": stamp, "items": [{"field": "status", "fromString": from_status, "toString": to_status}]})
 
     # -- REST surface used by jira_flow
     def get(self, path, **kw):
         self.calls.append(("GET", path))
+        if "/changelog" in path:
+            values = self.changelog.get(path.split("/")[-2], [])
+            return {"startAt": 0, "total": len(values), "values": values}
         if path.endswith("/transitions"):
             key = path.split("/")[-2]
             cur = self.issues[key]["status"]
@@ -168,8 +178,10 @@ class GitRepo(TempHome):
         sh("git", "checkout", "-q", "develop", cwd=self.repo)
         os.chdir(self.repo)
 
-    def commit(self, message) -> str:
-        sh("git", "commit", "-q", "--allow-empty", "-m", message, cwd=self.repo)
+    def commit(self, message, when: float | None = None) -> str:
+        env = {"GIT_COMMITTER_DATE": f"@{int(when)} +0000", "GIT_AUTHOR_DATE": f"@{int(when)} +0000"} if when else {}
+        with mock.patch.dict(os.environ, env):
+            sh("git", "commit", "-q", "--allow-empty", "-m", message, cwd=self.repo)
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True,
                               text=True).stdout.strip()
 
@@ -357,9 +369,43 @@ class GitCommands(GitRepo):
         self.push("develop")
         self.push("staging", "develop")
         jf.add_links(self.repo, [sha], ["ACME-9"])
-        targets, evidence = jf.collect_targets(make_cfg(), self.repo, 14)
+        targets, evidence, _ = jf.collect_targets(make_cfg(), self.repo, 14)
         self.assertEqual(targets, {"ACME-9": "In QA"})
         self.assertEqual(evidence["ACME-9"][0]["sha"], sha)
+
+    def test_a_reopened_issue_is_not_closed_again_by_the_commits_it_already_had(self):
+        self.commit("fix: first attempt\n\nJira: ACME-7")
+        for b in ("develop", "staging", "main"):
+            self.push(b, "develop")
+        jira = FakeJira({"ACME-7": {"status": "To Do", "assignee": "me-id", "summary": "a"}})
+        jira.reopen("ACME-7", "In QA", "To Do", time.time() + 60)  # QA sent it back after the commit
+        targets, evidence, options = jf.collect_targets(make_cfg(), self.repo, 14)
+        lines = jf.apply_targets(jira, make_cfg(), targets, evidence=evidence, options=options)
+        self.assertEqual(jira.issues["ACME-7"]["status"], "To Do")
+        self.assertIn("ACME-7: left at To Do (reopened", lines[0])
+
+    def test_after_a_reopen_only_new_commits_count(self):
+        self.commit("fix: first attempt\n\nJira: ACME-7")
+        for b in ("develop", "staging", "main"):
+            self.push(b, "develop")
+        reopened = time.time() + 60
+        self.commit("fix: second attempt\n\nJira: ACME-7", when=reopened + 60)
+        self.push("develop")
+        jira = FakeJira({"ACME-7": {"status": "To Do", "assignee": "me-id", "summary": "a"}})
+        jira.reopen("ACME-7", "In QA", "To Do", reopened)
+        targets, evidence, options = jf.collect_targets(make_cfg(), self.repo, 14)
+        self.assertEqual(targets["ACME-7"], "Done")  # without the check, main's old commit would win
+        lines = jf.apply_targets(jira, make_cfg(), targets, evidence=evidence, options=options)
+        self.assertEqual(lines, ["ACME-7: To Do -> In Review"])
+
+    def test_an_issue_never_sent_back_moves_as_before(self):
+        self.commit("feat: x\n\nJira: ACME-8")
+        self.push("develop")
+        self.push("staging", "develop")
+        jira = FakeJira({"ACME-8": {"status": "In Progress", "assignee": "me-id", "summary": "a"}})
+        targets, evidence, options = jf.collect_targets(make_cfg(), self.repo, 14)
+        self.assertEqual(jf.apply_targets(jira, make_cfg(), targets, evidence=evidence, options=options),
+                         ["ACME-8: In Progress -> In QA"])
 
     def test_create_puts_only_this_repos_issues_in_the_trailer(self):
         self.write_cfg(repoSurfaces=["backend"])

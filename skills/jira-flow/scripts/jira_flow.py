@@ -29,7 +29,7 @@ import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 HOME = Path(os.environ.get("JIRA_FLOW_HOME") or Path.home() / ".claude" / "jira")
 CONFIG_REL = Path(".claude") / "jira-flow.json"
 LOG_FILE = HOME / "jira-flow.log"
@@ -382,16 +382,16 @@ def branch_for_status(cfg: dict, status: str) -> str | None:
 # ---------------------------------------------------------------- commits & links
 
 def scan_commits(root: Path, *revs: str, limit: int | None = None) -> list[dict]:
-    """Commits selected by `git log <revs>` as {sha, subject, body}."""
-    args = ["log", "--format=%H%x1f%s%x1f%B%x1e"]
+    """Commits selected by `git log <revs>` as {sha, time (committer, epoch seconds), subject, body}."""
+    args = ["log", "--format=%H%x1f%ct%x1f%s%x1f%B%x1e"]
     if limit:
         args += ["-n", str(limit)]
     raw = git(*args, *revs, cwd=root, check=False)
     commits = []
     for rec in raw.split("\x1e"):
         parts = rec.strip("\r\n").split("\x1f")
-        if len(parts) >= 3 and parts[0].strip():
-            commits.append({"sha": parts[0].strip(), "subject": parts[1], "body": parts[2]})
+        if len(parts) >= 4 and parts[0].strip():
+            commits.append({"sha": parts[0].strip(), "time": int(parts[1] or 0), "subject": parts[2], "body": parts[3]})
     return commits
 
 
@@ -489,10 +489,35 @@ def move_comment(cfg: dict, status: str, commits: list[dict] | None) -> str:
     return head + "\n\n" + "\n".join(f"- `{c['sha'][:8]}` {c['subject']}" for c in commits[:10])
 
 
+def _jira_time(stamp: str) -> float:
+    return dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S.%f%z").timestamp()
+
+
+def last_reopen(jira: Jira, cfg: dict, key: str) -> tuple[float, str] | None:
+    """When the issue was last moved to an earlier column (someone reopened it), as (epoch, ISO), or None."""
+    path = f"/rest/api/3/issue/{key}/changelog"
+    page = jira.get(f"{path}?startAt=0&maxResults=100") or {}
+    total = page.get("total") or 0
+    if total > 100:  # the endpoint lists oldest first; read the newest page
+        page = jira.get(f"{path}?startAt={total - 100}&maxResults=100") or {}
+    for entry in reversed(page.get("values") or []):
+        for item in entry.get("items") or []:
+            if item.get("field") != "status":
+                continue
+            before, after = rank_of(cfg, item.get("fromString")), rank_of(cfg, item.get("toString"))
+            if before is not None and after is not None and after < before:
+                return _jira_time(entry["created"]), entry["created"]
+    return None
+
+
 def apply_targets(jira: Jira, cfg: dict, targets: dict[str, str], dry_run: bool = False,
-                  evidence: dict[str, list[dict]] | None = None) -> list[str]:
+                  evidence: dict[str, list[dict]] | None = None,
+                  options: dict[str, list[tuple[str, list[dict]]]] | None = None) -> list[str]:
     """targets: issue key -> desired status. Respects forward-only and syncScope.
-    evidence: issue key -> commits that carried it, quoted in the comment when `commentOnMove` is on."""
+    evidence: issue key -> commits that carried it, quoted in the comment when `commentOnMove` is on.
+    options: issue key -> (status, commits) for every mapped branch holding the key. When given, a
+    branch counts only if it has a commit made after the issue was last reopened, so commits that
+    were already there when someone sent the issue back cannot close it again."""
     dry_run = dry_run or os.environ.get("JIRA_FLOW_DRY_RUN") == "1"
     if not targets:
         return []
@@ -508,21 +533,37 @@ def apply_targets(jira: Jira, cfg: dict, targets: dict[str, str], dry_run: bool 
         if mine_only and (fields.get("assignee") or {}).get("accountId") != me:
             continue
         current = fields["status"]["name"]
-        c_rank, t_rank = rank_of(cfg, current), rank_of(cfg, targets[key])
+        target, commits = targets[key], (evidence or {}).get(key)
+        c_rank, t_rank = rank_of(cfg, current), rank_of(cfg, target)
         if c_rank is not None and t_rank is not None and c_rank >= t_rank:
             continue
+        if options and key in options:
+            try:
+                reopened = last_reopen(jira, cfg, key)
+            except FlowError as err:
+                lines.append(f"{key}: FAILED reading its history ({err})")
+                continue
+            if reopened:
+                usable = [(s, cs) for s, cs in options[key]
+                          if any((c.get("time") or 0) > reopened[0] for c in cs)
+                          and (rank_of(cfg, s) or 0) > (c_rank if c_rank is not None else -1)]
+                if not usable:
+                    lines.append(f"{key}: left at {current} (reopened {reopened[1][:10]}; "
+                                 "no commit since then has reached a further branch)")
+                    continue
+                target, commits = max(usable, key=lambda o: rank_of(cfg, o[0]) or 0)
         if dry_run:
-            lines.append(f"{key}: {current} -> {targets[key]} (dry run)  {fields.get('summary', '')[:60]}")
+            lines.append(f"{key}: {current} -> {target} (dry run)  {fields.get('summary', '')[:60]}")
             continue
         try:
-            line = move(jira, cfg, key, targets[key], current=current)
+            line = move(jira, cfg, key, target, current=current)
         except FlowError as err:
             lines.append(f"{key}: FAILED {err}")
             continue
         lines.append(line)
         if cfg.get("commentOnMove") and " -> " in line:
             try:
-                jira.comment(key, move_comment(cfg, targets[key], (evidence or {}).get(key)))
+                jira.comment(key, move_comment(cfg, target, commits))
             except FlowError as err:
                 lines.append(f"{key}: comment FAILED {err}")
     return lines
@@ -1043,21 +1084,24 @@ def cmd_move(args) -> None:
         out(move(jira, cfg, key.upper(), args.status, force=args.force))
 
 
-def collect_targets(cfg: dict, root: Path, days: int) -> tuple[dict[str, str], dict[str, list[dict]]]:
-    """Issue key -> furthest mapped status its commits reached, plus the commits themselves."""
+def collect_targets(cfg: dict, root: Path, days: int):
+    """Issue key -> furthest mapped status its commits reached, the commits themselves, and every
+    (status, commits) option per branch for the reopen check."""
     remote = cfg.get("remote", "origin")
     links = load_links(root)
     targets: dict[str, str] = {}
     evidence: dict[str, list[dict]] = {}
+    options: dict[str, list[tuple[str, list[dict]]]] = defaultdict(list)
     for branch, status in cfg["branches"].items():
         ref = f"{remote}/{branch}"
         if not git("rev-parse", "--verify", "--quiet", ref, cwd=root, check=False):
             continue
         for key, commits in keys_in_commits(cfg, scan_commits(root, ref, f"--since={days}.days"), links).items():
+            options[key].append((status, commits))
             if key not in targets or (rank_of(cfg, status) or 0) > (rank_of(cfg, targets[key]) or 0):
                 targets[key] = status
                 evidence[key] = commits
-    return targets, evidence
+    return targets, evidence, dict(options)
 
 
 def fetch_quietly(cfg: dict, root: Path) -> None:
@@ -1071,9 +1115,9 @@ def run_sync(cfg: dict, fetch: bool, dry_run: bool, days: int | None = None) -> 
     root = Path(cfg["_root"])
     if fetch:
         fetch_quietly(cfg, root)
-    targets, evidence = collect_targets(cfg, root, days or cfg.get("syncDays", 14))
+    targets, evidence, options = collect_targets(cfg, root, days or cfg.get("syncDays", 14))
     jira = make_jira(cfg["site"])
-    lines = apply_targets(jira, cfg, targets, dry_run=dry_run, evidence=evidence)
+    lines = apply_targets(jira, cfg, targets, dry_run=dry_run, evidence=evidence, options=options)
     for line in lines:
         if not dry_run:
             log(f"sync {Path(cfg['_root']).name}: {line}")
@@ -1354,7 +1398,8 @@ def cmd_pre_push(args) -> None:
             if found:
                 jobs.append({"branch": branch, "sha": local_sha, "status": cfg["branches"][branch],
                              "keys": sorted(found),
-                             "evidence": {k: [{"sha": c["sha"], "subject": c["subject"]} for c in cs[:10]]
+                             "evidence": {k: [{"sha": c["sha"], "time": c["time"], "subject": c["subject"]}
+                                              for c in sorted(cs, key=lambda c: -c["time"])[:10]]
                                           for k, cs in found.items()}})
         if not jobs:
             return
@@ -1404,15 +1449,19 @@ def cmd_settle(args) -> None:
                 log(f"push to {j['branch']} not confirmed; Jira left untouched for {', '.join(j['keys'])}")
         targets: dict[str, str] = {}
         evidence: dict[str, list[dict]] = {}
+        options: dict[str, list[tuple[str, list[dict]]]] = defaultdict(list)
         for j in done:
             for key in j["keys"]:
+                commits = (j.get("evidence") or {}).get(key, [])
+                if all("time" in c for c in commits) and commits:
+                    options[key].append((j["status"], commits))
                 if key not in targets or (rank_of(cfg, j["status"]) or 0) > (rank_of(cfg, targets[key]) or 0):
                     targets[key] = j["status"]
-                    evidence[key] = (j.get("evidence") or {}).get(key, [])
+                    evidence[key] = commits
         for j in done:
             log(f"push {root.name} -> {j['branch']} confirmed: {', '.join(j['keys'])}")
         if targets:
-            lines = apply_targets(make_jira(cfg["site"]), cfg, targets, evidence=evidence)
+            lines = apply_targets(make_jira(cfg["site"]), cfg, targets, evidence=evidence, options=dict(options))
             for line in lines:
                 log(f"push {root.name}: {line}")
             if not lines:
@@ -1445,9 +1494,13 @@ def cmd_session_start(args) -> None:
                  "Use the jira-flow skill: every plan for a code change ends with one `Jira:` line, and "
                  "nothing is created in Jira before the user approves it."]
         try:
-            moved = run_sync(cfg, fetch=True, dry_run=False)
+            results = run_sync(cfg, fetch=True, dry_run=False)
+            moved = [r for r in results if " -> " in r and "FAILED" not in r]
+            other = [r for r in results if r not in moved]
             if moved:
                 lines.append("Moved forward from git history since last session: " + "; ".join(moved))
+            if other:
+                lines.append("Not moved: " + "; ".join(other))
             mine = my_open_issues(make_jira(cfg["site"]), cfg, limit=12)
             if mine:
                 lines.append("User's open issues: " + "; ".join(f"{i['key']} [{i['status']}] {i['summary']}" for i in mine))
