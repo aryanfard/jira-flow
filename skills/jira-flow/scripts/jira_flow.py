@@ -29,7 +29,7 @@ import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 HOME = Path(os.environ.get("JIRA_FLOW_HOME") or Path.home() / ".claude" / "jira")
 CONFIG_REL = Path(".claude") / "jira-flow.json"
 LOG_FILE = HOME / "jira-flow.log"
@@ -948,23 +948,26 @@ def install_hook(root: Path) -> str:
     hdir = hooks_dir(root)
     hdir.mkdir(parents=True, exist_ok=True)
     hook = hdir / "pre-push"
-    if hook.exists() and HOOK_MARKER not in hook.read_text(encoding="utf-8", errors="replace"):
-        hook.replace(hdir / "pre-push.local")
     py = Path(sys.executable).as_posix()
-    hook.write_text(
-        "#!/bin/sh\n"
-        f"{HOOK_MARKER}\n"
-        "# Moves Jira issues forward after a successful push. Never blocks the push.\n"
-        'input=$(cat)\n'
-        'local_hook="$(dirname "$0")/pre-push.local"\n'
-        'if [ -x "$local_hook" ]; then printf \'%s\\n\' "$input" | "$local_hook" "$@" || exit $?; fi\n'
-        f'printf \'%s\\n\' "$input" | "{py}" "{shim.as_posix()}" pre-push "$@" || true\n'
-        "exit 0\n",
-        encoding="utf-8", newline="\n")
+    # Write the new hook beside the old one first, so a failure never leaves the repo without either.
+    staged = hdir / "pre-push.jira-flow-new"
+    with open(staged, "w", encoding="utf-8", newline="\n") as fh:  # LF endings: sh rejects CRLF
+        fh.write(
+            "#!/bin/sh\n"
+            f"{HOOK_MARKER}\n"
+            "# Moves Jira issues forward after a successful push. Never blocks the push.\n"
+            'input=$(cat)\n'
+            'local_hook="$(dirname "$0")/pre-push.local"\n'
+            'if [ -x "$local_hook" ]; then printf \'%s\\n\' "$input" | "$local_hook" "$@" || exit $?; fi\n'
+            f'printf \'%s\\n\' "$input" | "{py}" "{shim.as_posix()}" pre-push "$@" || true\n'
+            "exit 0\n")
     try:
-        hook.chmod(0o755)
+        staged.chmod(0o755)
     except OSError:
         pass
+    if hook.exists() and HOOK_MARKER not in hook.read_text(encoding="utf-8", errors="replace"):
+        hook.replace(hdir / "pre-push.local")
+    staged.replace(hook)
     return str(hook)
 
 

@@ -2,6 +2,12 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.2
+
+### Fixed
+
+- **Installing the git hook failed on Python 3.9.** It used a `write_text` option that only exists from 3.10. Worse, the user's existing `pre-push` hook had already been moved to `pre-push.local` when the write failed, so the repo was left with no `pre-push` hook. The new hook is now written first and swapped in afterwards, so a failure leaves the old one in place.
+
 ## 0.3.1
 
 ### Fixed
