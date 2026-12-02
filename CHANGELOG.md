@@ -2,6 +2,24 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.0
+
+### Added
+
+- **Three kinds of issue, each with its own shape** (`kind` in the spec):
+  - `report`: a problem for someone else to fix. It gives the symptom and where it shows, how to reproduce it (test account, record, steps), expected and actual, and one or two screenshots. It does not propose a solution.
+  - `handoff`: new work for someone else, as a short summary plus the attached spec.
+  - `record`: work done in the session.
+
+  The default comes from the type and the assignee.
+- **Writing checks** in `create` and `update`. The dry run prints `warnings` for:
+  - a description over ~120 words;
+  - too many acceptance criteria;
+  - a long summary;
+  - a report without a screenshot;
+  - a report that names source files.
+- **Secrets are refused.** `create`, `update`, `attach` and `comment` stop when the text or a text attachment holds something that looks like a password, token, API key or credential in a link. The message never repeats the value.
+
 ## 0.2.1
 
 ### Fixed

@@ -257,6 +257,66 @@ class PureFunctions(unittest.TestCase):
         self.assertEqual(found["ACME-2"][0]["sha"], "b" * 40)
 
 
+# ---------------------------------------------------------------- issue writing checks
+
+class IssueChecks(unittest.TestCase):
+    def test_labelled_passwords_and_tokens_are_found(self):
+        for text in ["Log in with test.user / password: Winter2026!",
+                     '{"api_key": "abc123def456"}',
+                     "رمز: Winter2026",
+                     "token = 9f8e7d6c5b4a",
+                     "use https://bob:hunter22@test.example.com",
+                     "https://files.example.com/x.pdf?token=abcdef123456",
+                     "ghp_" + "a" * 36]:
+            self.assertIsNotNone(jf.find_secret(text), text)
+
+    def test_an_account_email_followed_by_a_bare_password_line_is_found(self):
+        self.assertIsNotNone(jf.find_secret("User:\nteacher.one@example.com\nSpring#42\napi: /x"))
+
+    def test_placeholders_and_plain_mentions_pass(self):
+        for text in ["password: string", '"token": "<jwt>"', "password: ***",
+                     "The test account's password is in the team's password manager.",
+                     "Log in as teacher.one@example.com\nthen open the class page"]:
+            self.assertIsNone(jf.find_secret(text), text)
+
+    def test_the_secret_itself_is_never_in_the_message(self):
+        what = jf.find_secret("password: Winter2026!")
+        self.assertNotIn("Winter2026", what)
+        with self.assertRaises(jf.FlowError) as ctx:
+            jf.check_issue({"summary": "X", "description": "password: Winter2026!"}, "report")
+        self.assertNotIn("Winter2026", str(ctx.exception))
+
+    def test_default_kinds(self):
+        self.assertEqual(jf.issue_kind({"type": "bug"}, mine=True), "record")
+        self.assertEqual(jf.issue_kind({"type": "bug"}, mine=False), "report")
+        self.assertEqual(jf.issue_kind({"type": "task"}, mine=False), "handoff")
+        self.assertEqual(jf.issue_kind({"kind": "report"}, mine=True), "report")
+        with self.assertRaises(jf.FlowError):
+            jf.issue_kind({"kind": "essay"}, mine=True)
+
+    def test_a_report_without_images_that_names_code_gets_warnings(self):
+        item = {"summary": "Invoice Total Ignores The Discount",
+                "description": "Fix it in billing/invoice_total.py and InvoiceCard.tsx by reading the discount.",
+                "attachments": ["docs/notes.md"]}
+        warnings = jf.check_issue(item, "report")
+        self.assertTrue(any("screenshot" in w for w in warnings))
+        self.assertTrue(any("invoice_total.py" in w and "InvoiceCard.tsx" in w for w in warnings))
+
+    def test_a_good_report_has_no_warnings(self):
+        item = {"summary": "Invoice Total Ignores The Discount On The Billing Page",
+                "description": "On Billing → Invoices the total ignores the customer discount.\n\n"
+                               "To reproduce: log in as the test accountant, open invoice INV-1 of the demo "
+                               "customer.\n\nExpected: 90.00. Actual: 100.00.",
+                "attachments": ["shots/total.png"]}
+        self.assertEqual(jf.check_issue(item, "report"), [])
+
+    def test_long_descriptions_and_too_many_criteria_are_flagged(self):
+        item = {"summary": "S", "description": "word " * 150, "acceptance": ["a", "b", "c", "d", "e", "f"]}
+        warnings = jf.check_issue(item, "handoff")
+        self.assertTrue(any("150 words" in w for w in warnings))
+        self.assertTrue(any("6 acceptance criteria" in w for w in warnings))
+
+
 # ---------------------------------------------------------------- HTTP retries
 
 class Retries(unittest.TestCase):
@@ -439,6 +499,31 @@ class GitCommands(GitRepo):
         key = result["issues"][0]["key"]
         self.assertEqual(jira.issues[key]["status"], "In QA")
         self.assertEqual(jf.load_links(self.repo), {sha: [key]})
+
+    def test_create_dry_run_shows_kind_and_warnings_and_refuses_secrets(self):
+        self.write_cfg()
+        spec = self.tmp / "spec.json"
+        spec.write_text(json.dumps([{"surface": "web", "type": "bug", "assignee": "owner",
+                                     "summary": "Totals Ignore Discounts", "description": "Totals are wrong."}]),
+                        encoding="utf-8")
+        with mock.patch.object(jf, "make_jira", return_value=FakeJira()):
+            dry = json.loads(run_cmd(jf.cmd_create, spec=str(spec), dry_run=True, commits=None))
+        self.assertEqual(dry["issues"][0]["kind"], "report")
+        self.assertTrue(any("screenshot" in w for w in dry["issues"][0]["warnings"]))
+        handoff = self.repo / "handoff.md"
+        handoff.write_text("Log in with password: Winter2026!", encoding="utf-8")
+        spec.write_text(json.dumps([{"surface": "web", "assignee": "owner", "summary": "New Page",
+                                     "description": "Follow the attached handoff.md.",
+                                     "attachments": ["handoff.md"]}]), encoding="utf-8")
+        with mock.patch.object(jf, "make_jira", return_value=FakeJira()), self.assertRaises(jf.FlowError):
+            run_cmd(jf.cmd_create, spec=str(spec), dry_run=True, commits=None)
+
+    def test_comment_refuses_a_secret(self):
+        self.write_cfg()
+        jira = FakeJira()
+        with mock.patch.object(jf, "make_jira", return_value=jira), self.assertRaises(jf.FlowError):
+            run_cmd(jf.cmd_comment, key="ACME-1", text="try password: Winter2026!", file=None)
+        self.assertEqual(jira.comments, [])
 
     def test_create_rejects_an_unknown_surface(self):
         self.write_cfg()

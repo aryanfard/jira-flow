@@ -62,7 +62,7 @@ Decide what goes on that line:
 - **Who.** Work done in this session is assigned to `me`, the token owner. Nobody needs to tell you who they are. A surface handed to someone else is assigned to that surface's `owner` and starts in the handoff column (To Do). If the user says "assign to X", use `name:X`, start in To Do, and say so on the line.
 - **How many issues.** One issue per surface that actually has work. A backend-only change gets one issue. When frontend work is needed, add a handoff issue. Split dashboard/app only when their work is really separate. One frontend spec covering both means one `frontend` issue.
 - **Hotfix.** If the work goes straight to the production branch, say so: `→ me · In Progress → Done on push to main`.
-- **Bugs.** A fix of broken behaviour gets `"type": "bug"`.
+- **Bugs.** A fix of broken behaviour gets `"type": "bug"`. A problem the user wants someone else to fix is a `report` (see "Writing the issue"): symptom, where, how to reproduce, one or two screenshots, and no solution.
 
 The user's approval of the plan covers the Jira line. If they edit the line, follow the edit. If the plan changes materially later, re-show the line before creating anything.
 
@@ -90,22 +90,52 @@ When the user asks what goes to production, or wants a report on a release, run 
 
 ## Writing the issue
 
-The issue is a short summary in English. Follow the tone of the team's own issues (`styleExamples` from discover).
+An issue is read by a busy person who will open the code anyway. It says **what** and **where**, and it leaves **how** to them. Write it in English, in the tone of the team's own issues (`styleExamples` from discover).
 
-- **summary**: Title Case, at most ~80 characters, names the outcome. The script adds the surface prefix itself.
-- **description**: one to three short paragraphs saying what changes and why. Blank lines separate paragraphs, and `- ` lines form a list. `**bold**` and `` `code` `` are supported.
-- **acceptance**: three to seven testable statements. They are rendered under **Acceptance Criteria:** inside the description.
-- **attachments**: attach every `.md` written or updated for that surface in this task (backend plan, frontend handoff). When an md is attached, the description stays a summary ending with "Follow the attached <file>." Endpoint paths, field lists and step-by-step detail stay in the md.
+Every issue has one of three kinds, set with `kind` in the spec. Pick the kind first; it decides the shape.
+
+**`report`: a problem for someone else to fix** (default for a `bug` assigned to someone else)
+
+- **summary** names the symptom where it shows, e.g. `Invoice Total Ignores The Discount On The Billing Page`.
+- **description**, in this order:
+  1. One or two sentences: what is wrong and where (page, screen, menu path or endpoint).
+  2. **To reproduce:** which test account (by role or name, never its password), which record (a class, an order, a customer), and the steps.
+  3. **Expected:** one line. **Actual:** one line.
+- **attachments**: one or two screenshots of the problem. If the user has none, ask for them. When the problem shows on a test environment you can open, offer to capture it with the browser. Skip images only when the problem cannot be seen (an email, a job, a wrong number in an export); say so in the description.
+- **No solution.** Leave out file paths, component and function names, field mappings and fix steps. If you already know the cause, add one sentence at most ("Likely the card reads the group role instead of the workspace type.").
+- **acceptance**: optional, at most three, from the user's point of view.
+
+**`handoff`: new work for someone else** (default for any other issue assigned to someone else)
+
+- **description**: two to four sentences on what is now possible or needed and why, ending with "Follow the attached <file>." when there is a spec.
+- **attachments**: the spec `.md` written for that surface. Endpoint paths, field lists, states and step-by-step detail live in the md, never in the issue.
+- **acceptance**: three to five statements a tester can check in the product.
+
+**`record`: work done in this session** (default for issues assigned to `me`)
+
+- **description**: two to four sentences: what changed and why. It is a record, not instructions.
+- **attachments**: the plan or design `.md`, if one was written.
+- **acceptance**: three to five testable statements.
+
+**For every kind:**
+
+- **summary**: Title Case, at most ~80 characters. The script adds the surface prefix itself.
+- **description**: at most ~120 words, not counting acceptance. Blank lines separate paragraphs, `- ` lines form a list, and `**bold**` and `` `code` `` are supported.
+- Leave out "out of scope" paragraphs, who it is handed to (the assignee says that), and the history of how you got there.
+- **Never put a secret in an issue, a comment or an attachment:** no password, token, API key or private link with a key in it. Name the test account and where its password is kept (e.g. "the team's password manager"). `create`, `update` and `comment` refuse text that looks like a secret.
+- `create --dry-run` and `update --dry-run` print `warnings` when an issue breaks these rules (too long, too many criteria, a report without an image, a report that names files). Fix the spec before you create, or tell the user why a warning is fine.
 
 Spec format (paths relative to the repo root):
 
 ```json
 {
   "issues": [
-    {"ref": "be", "surface": "backend", "type": "task", "summary": "...", "description": "...",
+    {"ref": "be", "surface": "backend", "kind": "record", "type": "task", "summary": "...", "description": "...",
      "acceptance": ["...", "..."], "attachments": ["docs/plan.md"]},
-    {"ref": "fe", "surface": "frontend", "assignee": "owner", "summary": "...", "description": "...",
-     "acceptance": ["..."], "attachments": ["docs/frontend/handoff.md"]}
+    {"ref": "fe", "surface": "frontend", "kind": "handoff", "assignee": "owner", "summary": "...",
+     "description": "...", "acceptance": ["..."], "attachments": ["docs/frontend/handoff.md"]},
+    {"ref": "bug", "surface": "frontend", "kind": "report", "type": "bug", "assignee": "owner", "summary": "...",
+     "description": "...", "attachments": ["screenshots/total.png", "screenshots/detail.png"]}
   ],
   "links": [["be", "fe"]]
 }
@@ -113,6 +143,7 @@ Spec format (paths relative to the repo root):
 
 | Field | Values |
 |---|---|
+| `kind` | `report`, `handoff` or `record`. Default: `report` for a bug assigned to someone else, `handoff` for anything else assigned to someone else, `record` for the user's own work |
 | `assignee` | `me` (default), `owner` (the surface's owner), `name:Display Name`, or an accountId |
 | `status` | optional. Default is `statuses.start` when the assignee is the user and `statuses.handoff` otherwise |
 | `type` | `task`/`bug` map through `issueTypes`. Any other value is taken as the Jira issue type name |

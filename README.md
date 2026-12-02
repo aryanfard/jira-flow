@@ -36,6 +36,7 @@ Also in chat, each one after your approval:
 - **Read and fix existing issues.** Claude can read an issue's description, attachments and comments, change its fields, replace an attached spec, or add a comment. A mistake gets fixed in the same issue, not in a second one.
 - **Several repos, one board.** Connect the API, the dashboard and the app repos to the same board. Each issue then moves when *its own* repo ships.
 - **Issues for work that is already pushed.** Claude can create an issue for commits that are already out. The issue starts in the column those commits reached, and they are followed from then on.
+- **Short, useful issues.** A problem for someone else reads like a good bug report: what is wrong, where, how to reproduce it, and a screenshot. It leaves the fix to whoever takes it. A dry run warns when an issue grows too long, and passwords or tokens are refused before anything reaches Jira.
 - **Release notes.** Ask what goes to production. The answer comes from the issues and commits between your branches, including the commits that have no issue.
 
 ## Install

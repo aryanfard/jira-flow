@@ -29,7 +29,7 @@ import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 HOME = Path(os.environ.get("JIRA_FLOW_HOME") or Path.home() / ".claude" / "jira")
 CONFIG_REL = Path(".claude") / "jira-flow.json"
 LOG_FILE = HOME / "jira-flow.log"
@@ -610,6 +610,94 @@ def to_adf(description: str, acceptance: list[str] | None) -> dict:
     return {"type": "doc", "version": 1, "content": blocks}
 
 
+# ---------------------------------------------------------------- issue checks
+
+KINDS = ("report", "handoff", "record")
+MAX_WORDS = 120
+MAX_ACCEPTANCE = {"report": 3, "handoff": 5, "record": 5}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+TEXT_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".csv"}
+# A labelled secret: `password: x`, `"api_key": "x"`, `رمز: x`. Placeholders such as `password: string` pass.
+_LABELLED = [
+    re.compile(r"(?i)\b(?:password|passwd|pwd|secret|token|api[_ -]?key|access[_ -]?key)\b[\"']?\s*[:=]\s*[\"'`]?([^\s\"'`,;|)]+)"),
+    re.compile(r"(?:رمز(?:\s*عبور)?|گذرواژه)\s*[:=]\s*([^\s,;]+)"),
+]
+_PLACEHOLDERS = {"string", "str", "number", "int", "integer", "bool", "boolean", "true", "false", "null", "none",
+                 "required", "optional", "redacted", "hidden", "...", "…", "xxx", "n/a", "-", "—", "see", "in"}
+# Known token shapes, credentials inside a URL, and an account email followed by a bare password line.
+_SHAPES = [
+    re.compile(r"\b(?:ATATT[A-Za-z0-9_\-=]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
+               r"|sk-[A-Za-z0-9_\-]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})"),
+    re.compile(r"(?i)https?://[^\s/:@]+:[^\s/@]+@"),
+    re.compile(r"(?i)https?://\S*[?&](?:token|key|sig|signature|access_token|api_key)=[^\s&]{8,}"),
+    re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+[ \t]*\r?\n[ \t]*(?=[^\s]*\d)(?=[^\s]*[A-Za-z])[^\s@/]{6,40}[ \t]*(?:\r?\n|$)"),
+]
+CODE_REF = re.compile(r"\b[\w.-]+\.(?:py|tsx?|jsx?|vue|svelte|java|kt|swift|go|rb|php|cs|rs|dart|scss)\b")
+
+
+def find_secret(text: str) -> str | None:
+    """A short description of the first thing in `text` that looks like a secret (never the secret itself)."""
+    text = text or ""
+    for rx in _LABELLED:
+        for m in rx.finditer(text):
+            value = m.group(1).strip().lower()
+            if value in _PLACEHOLDERS or value[:1] in "<{[$*" or len(value) < 4:
+                continue
+            label = re.split(r"[:=\"']", m.group(0))[0].strip()[:20]
+            return f"a value after '{label}'"
+    for rx in _SHAPES:
+        if rx.search(text):
+            return "a token, a credential in a link, or a password under an account email"
+    return None
+
+
+def refuse_secrets(where: str, *texts: str) -> None:
+    for text in texts:
+        what = find_secret(text)
+        if what:
+            raise FlowError(f"{where} contains what looks like a secret ({what}). Remove it: name the account "
+                            "and where its password is kept instead.")
+
+
+def refuse_secret_files(files: list[Path]) -> None:
+    for f in files:
+        if f.suffix.lower() in TEXT_EXT:
+            refuse_secrets(f"Attachment {f.name}", f.read_text(encoding="utf-8", errors="replace"))
+
+
+def issue_kind(item: dict, mine: bool) -> str:
+    kind = item.get("kind")
+    if kind:
+        if kind not in KINDS:
+            raise FlowError(f"Unknown kind '{kind}'. Use one of: {', '.join(KINDS)}.")
+        return kind
+    if mine:
+        return "record"
+    return "report" if norm(item.get("type")) == "bug" else "handoff"
+
+
+def check_issue(item: dict, kind: str | None) -> list[str]:
+    """Raise on anything that looks like a secret; return warnings where the issue breaks the writing rules."""
+    acceptance = list(item.get("acceptance") or [])
+    refuse_secrets("The issue", item.get("summary", ""), item.get("description", ""), *acceptance)
+    warnings = []
+    if len(item.get("summary", "")) > 90:
+        warnings.append(f"summary has {len(item['summary'])} characters; keep it under ~80")
+    words = len((item.get("description") or "").split())
+    if words > MAX_WORDS:
+        warnings.append(f"description has {words} words; keep it under {MAX_WORDS} and move detail to an attached md")
+    if kind and len(acceptance) > MAX_ACCEPTANCE[kind]:
+        warnings.append(f"{len(acceptance)} acceptance criteria; a {kind} has at most {MAX_ACCEPTANCE[kind]}")
+    if kind == "report":
+        if not any(Path(a).suffix.lower() in IMAGE_EXT for a in item.get("attachments", [])):
+            warnings.append("a report without a screenshot: attach one or two, or say why the problem cannot be seen")
+        named = sorted(set(CODE_REF.findall(" ".join([item.get("description", ""), *acceptance]))))
+        if named:
+            warnings.append(f"a report that names code ({', '.join(named[:4])}): describe the symptom and leave the "
+                            "fix to whoever takes it")
+    return warnings
+
+
 # ---------------------------------------------------------------- sprint
 
 def pick_sprint(jira: Jira, cfg: dict) -> dict | None:
@@ -1015,10 +1103,15 @@ def cmd_create(args) -> None:
         itype = item.get("type") or cfg["issueTypes"]["default"]
         if itype == "bug":
             itype = cfg["issueTypes"].get("bug") or cfg["issueTypes"]["default"]
+        kind = issue_kind(item, mine)
+        warnings = check_issue(item, kind)
+        files = resolve_files(root, item.get("attachments", []))
+        refuse_secret_files(files)
         plan.append({"ref": item.get("ref") or f"#{len(plan) + 1}", "surface": sname or None,
                      "summary": prefixed_summary(cfg, sname, item["summary"]), "type": itype,
+                     "kind": kind, "warnings": warnings,
                      "assignee": assignee, "mine": mine, "local": local, "status": status,
-                     "files": resolve_files(root, item.get("attachments", [])),
+                     "files": files,
                      "priority": item.get("priority", cfg.get("priority")),
                      "labels": item.get("labels", cfg.get("labels", [])),
                      "description": to_adf(item.get("description", ""), item.get("acceptance"))})
@@ -1030,10 +1123,10 @@ def cmd_create(args) -> None:
 
     if args.dry_run:
         out({"dryRun": True, "sprint": sprint["name"] if sprint else None, "links": links or [], "commits": commits,
-             "issues": [{"ref": p["ref"], "surface": p["surface"], "summary": p["summary"], "type": p["type"],
-                         "assignee": p["assignee"]["displayName"], "status": p["status"],
+             "issues": [{"ref": p["ref"], "surface": p["surface"], "kind": p["kind"], "summary": p["summary"],
+                         "type": p["type"], "assignee": p["assignee"]["displayName"], "status": p["status"],
                          "priority": p["priority"], "labels": p["labels"], "inThisRepo": p["local"],
-                         "attachments": [f.name for f in p["files"]]} for p in plan]})
+                         "attachments": [f.name for f in p["files"]], "warnings": p["warnings"]} for p in plan]})
         return
 
     created, report = {}, []
@@ -1052,9 +1145,10 @@ def cmd_create(args) -> None:
             jira.attach(key, f)
         move(jira, cfg, key, p["status"], force=True)
         log(f"created {key} [{p['status']}] {p['summary']}")
-        report.append({"key": key, "url": f"{jira.site}/browse/{key}", "surface": p["surface"], "summary": p["summary"],
-                       "assignee": p["assignee"]["displayName"], "status": p["status"],
-                       "sprint": sprint["name"] if sprint else None, "attachments": [f.name for f in p["files"]]})
+        report.append({"key": key, "url": f"{jira.site}/browse/{key}", "surface": p["surface"], "kind": p["kind"],
+                       "summary": p["summary"], "assignee": p["assignee"]["displayName"], "status": p["status"],
+                       "sprint": sprint["name"] if sprint else None, "attachments": [f.name for f in p["files"]],
+                       **({"warnings": p["warnings"]} if p["warnings"] else {})})
     for a, b in links or []:
         if a in created and b in created:
             jira.post("/rest/api/3/issueLink", {"type": {"name": cfg["link"]},
@@ -1254,6 +1348,9 @@ def cmd_update(args) -> None:
         if len(item["issues"]) != 1:
             raise FlowError("update takes one issue; the spec lists several.")
         item = item["issues"][0]
+    if item.get("kind") and item["kind"] not in KINDS:
+        raise FlowError(f"Unknown kind '{item['kind']}'. Use one of: {', '.join(KINDS)}.")
+    warnings = check_issue(item, item.get("kind"))
     current = jira.get(f"/rest/api/3/issue/{key}?fields=summary,attachment")["fields"]
     fields, changes = {}, []
     if "summary" in item:
@@ -1274,16 +1371,18 @@ def cmd_update(args) -> None:
         fields["labels"] = item["labels"]
         changes.append(f"labels: {', '.join(item['labels']) or '(none)'}")
     files = resolve_files(root, item.get("attachments", []))
+    refuse_secret_files(files)
     names = {a.get("filename") for a in current.get("attachment", [])}
     changes += [f"attachment {f.name}: {'replace' if f.name in names else 'add'}" for f in files]
+    extra = {"warnings": warnings} if warnings else {}
     if args.dry_run or not changes:
-        out({"key": key, "dryRun": bool(args.dry_run), "changes": changes or ["nothing to change"]})
+        out({"key": key, "dryRun": bool(args.dry_run), "changes": changes or ["nothing to change"], **extra})
         return
     if fields:
         jira.put(f"/rest/api/3/issue/{key}", {"fields": fields})
     jira.replace_attachments(key, files, current.get("attachment", []))
     log(f"updated {key}: {'; '.join(changes)}")
-    out({"key": key, "url": f"{jira.site}/browse/{key}", "changes": changes})
+    out({"key": key, "url": f"{jira.site}/browse/{key}", "changes": changes, **extra})
 
 
 def cmd_attach(args) -> None:
@@ -1291,6 +1390,7 @@ def cmd_attach(args) -> None:
     jira = make_jira(cfg["site"])
     key = args.key.upper()
     files = resolve_files(Path(cfg["_root"]), args.files)
+    refuse_secret_files(files)
     existing = jira.get(f"/rest/api/3/issue/{key}?fields=attachment")["fields"].get("attachment", [])
     lines = jira.replace_attachments(key, files, existing)
     log(f"attached to {key}: {'; '.join(lines)}")
@@ -1303,6 +1403,7 @@ def cmd_comment(args) -> None:
     text = Path(args.file).read_text(encoding="utf-8") if args.file else args.text
     if not (text or "").strip():
         raise FlowError("Nothing to say: give the comment text or --file.")
+    refuse_secrets("The comment", text)
     key = args.key.upper()
     jira.comment(key, text)
     log(f"commented on {key}")
